@@ -1,0 +1,27 @@
+services:
+  furby:
+    image: furby-wake:local
+    build: .
+    pull_policy: never
+    network_mode: host
+    user: "1000:1000"
+    group_add:
+      - "${GPIO_GID:?Run install.sh to identify the gpiochip group}"
+    devices:
+      - "/dev/gpiochip0:/dev/gpiochip0:rw"
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=4m,mode=1777
+    init: true
+    stop_grace_period: 15s
+    # PiCompose handles boots. Don't repeatedly re-home on a motor fault.
+    restart: "no"
+    command: ["--url", "${FURBY_URL:-ws://127.0.0.1:6055/}", "--lead", "${FURBY_LEAD:-8}"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
