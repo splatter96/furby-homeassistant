@@ -17,8 +17,8 @@ services:
       - /tmp:rw,nosuid,nodev,noexec,size=4m,mode=1777
     init: true
     stop_grace_period: 15s
-    # PiCompose handles boots. Don't repeatedly re-home on a motor fault.
-    restart: "no"
+    # PiCompose handles boots. Motor faults explicitly stop with exit 0.
+    restart: "on-failure:2"
     command: ["--url", "${FURBY_URL:-ws://127.0.0.1:6055/}", "--lead", "${FURBY_LEAD:-8}"]
     logging:
       driver: json-file

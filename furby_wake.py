@@ -54,10 +54,29 @@ async def listen(url, request, monitor):
         delay = min(delay * 2, 30)
 
 
-# Correspond to the stock Furby() targets. Keep the driver's precise +/-2
-# check, but tolerate a small final positioning miss in the listener.
+# The driver's precise +/-2 indication is unchanged. The listener can
+# continue after a small miss. Only forward overshoot on closing has a
+# wider window. This does not confirm that the eyelids are physically shut.
 TARGETS = {"closed": 188, "open": 71}
 MAX_MISS = 6
+MAX_CLOSED_OVERSHOOT = 12
+
+
+class MotionFault(RuntimeError):
+    """Inhibit unattended restarts after a motor or feedback failure."""
+
+
+def motor_call(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        # Keep hardware failures distinct from unrelated process failures.
+        raise MotionFault(str(exc)) from exc
+
+
+def acceptable(action, error):
+    upper = MAX_CLOSED_OVERSHOOT if action == "closed" else MAX_MISS
+    return -MAX_MISS <= error <= upper
 
 
 def initialize(robot):
@@ -72,20 +91,16 @@ def move(robot, action):
     current = robot.position  # propagates lost reference / cycle faults
     if current is None:
         raise RuntimeError("Missing home reference")
-    # Avoid a near-full forward turn on a repeated command after a small miss.
-    if abs(current - target) <= MAX_MISS:
+    # Apply the same window here and after movement. A duplicate close
+    # at 199 must not cause another 205 counts of forward travel.
+    if acceptable(action, current - target):
         LOG.info("Already near %s target at %s. Skipping repeat motion.", action, current)
         return
-    if action == "open":
-        pos = robot.open_eyes()
-        ok = robot.eyes_open
-    else:
-        pos = robot.close_eyes()
-        ok = robot.eyes_closed
+    pos = robot.open_eyes() if action == "open" else robot.close_eyes()
     error = pos - target
-    if abs(error) > MAX_MISS:
+    if not acceptable(action, error):
         raise RuntimeError(f"Missed {action} target {target} at {pos} ({error:+d}). Check mechanism.")
-    if not ok:
+    if abs(error) > 2:
         LOG.warning("%s target %d, settled at %d (%+d counts). Continuing without retry.",
                     action, target, pos, error)
     else:
@@ -111,7 +126,7 @@ async def run(url, robot):
 
     if robot is not None:
         loop.add_signal_handler(signal.SIGUSR1, request, "closed")
-        await asyncio.to_thread(initialize, robot)
+        await asyncio.to_thread(motor_call, initialize, robot)
         if stop.is_set():
             return
 
@@ -121,7 +136,7 @@ async def run(url, robot):
             try:
                 if stop.is_set():
                     return
-                await asyncio.to_thread(move, robot, action)
+                await asyncio.to_thread(motor_call, move, robot, action)
             finally:
                 queue.task_done()
 
@@ -143,6 +158,17 @@ async def run(url, robot):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def serve(url, context):
+    try:
+        with context as robot:
+            asyncio.run(run(url, robot))
+    except MotionFault:
+        # Docker on-failure must not re-home after a known motor fault.
+        # The context has released the GPIO lines before this clean stop.
+        LOG.exception("MOTOR STOP: inspect mechanism and feedback before manual restart. "
+                      "Automatic restart inhibited (exit 0).")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--monitor", action="store_true", help="Log events without accessing GPIO")
@@ -155,5 +181,4 @@ if __name__ == "__main__":
     else:
         from furby import Furby
         context = Furby(lead=args.lead)
-    with context as robot:
-        asyncio.run(run(args.url, robot))
+    serve(args.url, context)

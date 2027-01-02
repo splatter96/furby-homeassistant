@@ -1,51 +1,43 @@
-# Furby eyes for PiCompose
+# Furby startup recovery for PiCompose
 
-For a 64-bit PiCompose satellite with Docker Compose v2 and the working Linux Voice Assistant peripheral API on 127.0.0.1:6055. This is a local Docker build, with no change to the LVA stack. Internet access is needed for the first image build. The listener talks only to the local peripheral API and does not need audio or Home Assistant credentials.
+## Updating an existing Pi
 
-## Install from the Pi user's home directory
-
-Keep Linux Voice Assistant running. Exit any manually started Furby motor programs. Leave the old systemd service installed. The installer will check the image and ask before disabling that service. The mechanism moves when the new container starts.
+Keep the gears clear. Starting or recreating the Furby container makes the mechanism move. Copy the archive to the Pi user's home directory and run
 
     cd ~
-    unzip furby-docker.zip
-    cd furby-docker
-    sudo sh install.sh
+    unzip furby-recovery.zip
+    cd furby-recovery
+    sudo sh update.sh
 
-If you ran the previous listener with --lead 12, use sudo sh install.sh 12 instead. The default is 8. The argument sets the initial coast allowance for both directions of eye movement. The motor always turns forward.
+The updater targets the original /compose/furby installation. It validates Compose, stages a build with your existing driver, runs the image tests during the build and saves the three replaced files under /var/backups. It recreates only the Furby service. It keeps .env (including GPIO_GID, FURBY_URL and FURBY_LEAD), picompose.conf, the Dockerfile and motor driver intact. Internet access may be required to build. The full package also supports a fresh installation with sudo sh install.sh on a 64-bit PiCompose system.
 
-The installer builds furby-wake:local, runs a simulated event test during the build and verifies that the container can open gpiochip0 and receive a local LVA event without driving GPIO outputs. Type yes when ready for the motor to move. The installer stops and disables furby-wake.service if present and starts a separate /compose/furby project. It checks that the container is still running after eight seconds before installing picompose.conf. Existing /compose/furby directories are never overwritten.
-
-## Verify
+## Verification
 
     cd /compose/furby
-    sudo docker compose ps
-    sudo docker compose logs -f --tail 40 furby
+    sudo docker compose ps -a
+    sudo docker compose logs --tail 50 -f furby
 
-Expect homing, closed position, and a WebSocket connection. Say Hey Jarvis and ask for the time. The eyes should open on wake_word_detected and close on the subsequent idle. Ctrl+C exits the log viewer. After a normal reboot check the same commands and /var/log/picompose.log. If LVA starts later, the listener reconnects automatically without homing again.
+Expect "Ready at position" followed by "Connected" once Linux Voice Assistant is available. At 199 you should also see "Continuing without retry". Verify the actual eyelid position visually, then say the wake word and ask for the time. Look for opening at wake and closing after the assistant returns to idle. Ctrl+C exits the log viewer. To check the active Docker policy run
 
-BCM encoder 12, home 25, DRV8833 inputs 23 and 24. Targets are open 71 and closed 188 out of 216. Errors of 3 to 6 counts log a warning. A larger miss, stall or invalid cycle stops the process. Inspect the mechanism before restarting. Docker restart is disabled to avoid a repeated homing loop. PiCompose starts the project at boot. Its image pull and scheduled runs are disabled. Manually restarting or recreating the container also moves the motor.
+    sudo docker inspect -f '{{json .HostConfig.RestartPolicy}}' "$(sudo docker compose ps -aq furby)"
 
-## Commands from /compose/furby
+Expect on-failure and MaximumRetryCount 2. PiCompose still handles startup at boot.
 
-    sudo docker compose stop
-    sudo docker compose up -d --no-build
-    sudo docker compose run --rm --no-deps furby --monitor
-    sudo docker compose run --rm --no-deps --entrypoint python furby /app/probe.py ws://127.0.0.1:6055/
+## What changed
 
-Monitor and probe do not claim motor pins. Use Ctrl+C to exit monitor. To change the initial lead or URL edit .env and run sudo docker compose up -d --no-build. After changing Python code, rebuild with sudo docker build -t furby-wake:local . and run sudo docker compose up -d --no-build --force-recreate. Do not start the old controller simultaneously.
+The targets remain 71 for open and 188 for closed on a 216-count cam. The driver still uses the original motor cutoff, learned coasting and precise ±2 indication. The listener accepts 65–77 on opening and 182–200 on closing. Only the positive closing error limit changed, from +6 to +12. This is a software allowance. A reading of 199 does not establish that the eyelids are physically shut. It keeps the listener available without another revolution. The next wake event commands the normal open target. Repeated close requests in the accepted range are skipped.
 
-## Troubleshooting and rollback
+If you often see positive misses and the eyes are visibly moving back open, check the existing FURBY_LEAD in .env. With the stock 8, try 10, then 12 if needed. Higher values cut power earlier for both initial moves. Check both endpoints after each change. The driver learns separately for open and closed during the session. Recreate with sudo docker compose up -d --no-build --force-recreate furby to apply .env changes. Avoid increasing the acceptance limits to mask timing or mechanical problems.
 
-If preflight fails, check docker info, ls -l /dev/gpiochip0 and ss -ltn | grep 6055. This targets ARM64 with the Python 3.12 lgpio wheel. The device group ID is recorded in .env. Host networking allows reaching LVA on loopback. Keep the LVA API local.
+Motor-command exceptions, including stalls, missing home, invalid cycles and out-of-window positions, log MOTOR STOP. The controller releases GPIO and exits with status 0 to suppress Docker retries for those faults. Inspect the mechanism, encoder and home signal before manually restarting. Unhandled process failures have a bounded Docker restart policy. Each restart can move the motor. The WebSocket listener retains its own reconnect loop. Monitor-only mode remains available via sudo docker compose run --rm --no-deps furby --monitor.
 
-If initial startup fails after handover, check sudo docker compose logs furby from /compose/furby. Correct the fault, then run sudo docker compose up -d --no-build and check the logs. If picompose.conf is missing, copy it from the extracted archive after verification.
+## Local modifications or rollback
 
-To return to the previous systemd service, run these from /compose/furby. Keep the gears clear.
+If the updater detects edits, it stops before writing files. Compare furby_wake.py, test_events.py and docker-compose.yml with the copies in /compose/furby. Merge your changes, keeping the revised listener and its restart policy together. The original motor driver should match the included furby.py. Build and recreate after merging or after a partial deployment with
 
-    sudo docker compose down
-    sudo mv /compose/furby "/var/backups/furby-$(date +%Y%m%d-%H%M%S)"
-    sudo systemctl enable --now furby-wake.service
+    cd /compose/furby
+    sudo docker compose config -q &&
+    sudo docker build -t furby-wake:local . &&
+    sudo docker compose up -d --no-deps --no-build --force-recreate furby
 
-Only use the final command if you previously installed the systemd unit. Otherwise start your original foreground script.
-
-[PiCompose configuration](https://github.com/florian-asche/PiCompose#configuration)
+For rollback, copy the three files from the backup directory printed by update.sh back into /compose/furby and run the same build and recreate commands. Do not run multiple motor controllers together.
